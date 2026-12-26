@@ -82,6 +82,9 @@ function agregarPago() {
   hoy.setHours(0, 0, 0, 0);
   const dias = Math.round((new Date(fecha + 'T00:00') - hoy) / 86400000);
   let aviso = 'faltan ' + dias + ' días';
+  if (dias > 0 && dias <= 10) {
+  aviso = 'próximo a vencer en ' + dias + ' días';
+  }
   if (dias === 0) aviso = 'vence hoy';
   if (dias < 0) aviso = 'vencida hace ' + -dias + ' días';
   anotar('listaPagos', factura + ': ' + aviso);
