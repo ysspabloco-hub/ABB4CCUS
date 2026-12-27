@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f6b5c">
+<link rel="manifest" href="manifest.json">
+<title>Mi Bolsillo</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0 auto;max-width:480px;padding:16px 16px 340px;background:#eef4f2;color:#12302b}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+input,button,select{font:inherit;padding:12px;margin:4px 0;border-radius:12px;border:1px solid #b5cbc5;background:#fff;color:inherit}
+input,select{width:100%}
+button{background:#0f6b5c;color:#fff;border:0;transition:transform .1s}
+button:active{transform:scale(.94)}
+nav button{flex:1;padding:10px 4px;font-size:.9rem}
+nav .on{background:#12302b}
+section{display:none}.on-s{display:block;animation:entra .25s}
+@keyframes entra{from{opacity:0;transform:translateY(8px)}}
+.total{font-size:2.2rem;font-weight:700;margin:12px 0}
+.card{background:#fff;border-radius:12px;padding:10px;margin:8px 0;animation:entra .25s}
+.fila{display:flex;gap:6px;align-items:center}.fila>:first-child{flex:1}
+.fila button,.fila select{width:auto;margin:0}
+.barra{height:8px;background:#0f6b5c;border-radius:4px}
+#teclado{position:fixed;left:0;right:0;bottom:0;max-width:480px;margin:auto;background:#12302b;padding:10px;display:none;grid-template-columns:repeat(3,1fr);gap:6px;border-radius:18px 18px 0 0}
+#teclado button{margin:0;font-size:1.4rem;background:#1f4a42}
+#teclado .ok{grid-column:span 3;background:#2a9d84}
+#aviso{position:fixed;top:8px;left:16px;right:16px;background:#12302b;color:#fff;padding:12px;border-radius:12px;display:none}
+</style>
+</head>
+<body>
+<h1>Mi Bolsillo</h1>
+<nav id="menu"></nav>
+
+<section id="gastos">
+  <input id="frase" placeholder="Ej: almuerzo 15.000" enterkeyhint="done">
+  <button onclick="registrar()" style="width:100%">Registrar</button>
+  <p>Gastado este mes</p>
+  <div class="total" id="total"></div>
+  <div id="listaGastos"></div>
+</section>
+
+<section id="resumen"></section>
+
+<section id="pagos">
+  <input id="factura" placeholder="Nombre de la factura">
+  <input id="valorPago" class="num" placeholder="Valor" readonly>
+  <input id="fecha" type="date">
+  <button onclick="agregarPago()">Agregar pago</button>
+  <div id="listaPagos"></div>
+</section>
+
+<section id="dividir">
+  <input id="cuenta" class="num" placeholder="Total de la cuenta" readonly>
+  <input id="propina" class="num" placeholder="Propina (opcional)" readonly>
+  <input id="personas" class="num" placeholder="Número de personas" readonly>
+  <button onclick="dividir()">Dividir cuenta</button>
+  <div class="total" id="resultado"></div>
+</section>
+
+<section id="categorias">
+  <p>Palabras separadas por comas. La app las usa para clasificar.</p>
+  <div id="listaCats"></div>
+  <button onclick="nuevaCat()">+ Nueva categoría</button>
+</section>
+
+<div id="teclado"></div>
+<div id="aviso"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const pesos = n => '$' + Math.round(n).toLocaleString('es-CO');
+const limpio = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const seguro = t => String(t).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+
+// Los datos viven en el teléfono
+const inicial = {
+  gastos: [], pagos: [], aprendido: {},
+  cats: [
+    {n:'Alimentación', p:'almuerzo,desayuno,cena,mercado,comida,pan,cafe,tienda,fruta,carne,onces'},
+    {n:'Transporte', p:'bus,taxi,uber,didi,gasolina,peaje,pasaje,moto,parqueadero,transmilenio'},
+    {n:'Vivienda y servicios', p:'arriendo,luz,agua,gas,internet,celular,recibo,administracion,aseo'},
+    {n:'Salud', p:'medico,droga,drogueria,medicina,cita,eps,odontologo'},
+    {n:'Ocio', p:'cine,fiesta,cerveza,helado,netflix,juego,salida,restaurante'},
+    {n:'Otros', p:''}
+  ]
+};
+let datos = inicial;
+try { datos = JSON.parse(localStorage.getItem('miBolsillo')) || inicial; } catch (e) {}
+function guardar() {
+  try { localStorage.setItem('miBolsillo', JSON.stringify(datos)); }
+  catch (e) { avisar('No se pudo guardar'); }
+}
+
+let deshacer = null, reloj;
+function avisar(texto, accion) {
+  deshacer = accion;
+  $('aviso').innerHTML = seguro(texto) + (accion ? ' <button onclick="deshacer();this.parentNode.style.display=\'none\'">Deshacer</button>' : '');
+  $('aviso').style.display = 'block';
+  clearTimeout(reloj);
+  reloj = setTimeout(() => $('aviso').style.display = 'none', 5000);
+}
+
+// "almuerzo 15.000" -> valor y descripción
+function leerFrase(frase) {
+  const hallados = [...frase.matchAll(/\$?\s*(\d[\d.,]*)\s*(millones|millón|millon|mil|k)?(?![a-záéíóúñ\d])/gi)];
+  let mejor = null, valor = 0;
+  for (const m of hallados) {
+    const u = (m[2] || '').toLowerCase();
+    let n = u && /^\d+[.,]\d{1,2}$/.test(m[1]) ? Number(m[1].replace(',', '.')) : Number(m[1].replace(/[.,]/g, ''));
+    if (u.startsWith('mill')) n *= 1000000;
+    else if (u) n *= 1000;
+    if (n > valor) { valor = n; mejor = m[0]; }
+  }
+  return { valor, texto: (mejor ? frase.replace(mejor, ' ') : frase).trim() };
+}
+
+function clasificar(texto) {
+  const palabras = limpio(texto).split(/\s+/);
+  const visto = datos.aprendido[limpio(texto)];
+  if (datos.cats.some(c => c.n === visto)) return visto;
+  const c = datos.cats.find(c => c.p.split(',').some(p => p.trim() && palabras.includes(limpio(p.trim()))));
+  return c ? c.n : 'Otros';
+}
+
+let pendiente = '';
+function registrar() {
+  const r = leerFrase($('frase').value);
+  if (!r.texto) return avisar('Escribe en qué gastaste');
+  if (!r.valor) { pendiente = r.texto; return abrirTeclado(null); }
+  anotar(r.texto, r.valor);
+}
+function anotar(texto, valor) {
+  const g = { id: Date.now(), texto, valor, cat: clasificar(texto), fecha: new Date().toISOString() };
+  datos.gastos.push(g);
+  guardar(); pintar();
+  $('frase').value = '';
+  avisar(texto + ' · ' + g.cat, () => { datos.gastos = datos.gastos.filter(x => x !== g); guardar(); pintar(); });
+}
+
+// Teclado tipo calculadora, sin decimales
+let campo = null, cifra = '';
+$('teclado').innerHTML = '<div id="visor" style="grid-column:span 3;color:#fff;font-size:2rem;text-align:right"></div>' +
+  ['1','2','3','4','5','6','7','8','9','000','0','⌫'].map(t => `<button onclick="tecla('${t}')">${t}</button>`).join('') +
+  '<button class="ok" onclick="listo()">Listo</button>';
+function abrirTeclado(input) {
+  campo = input;
+  cifra = input ? input.value.replace(/\D/g, '') : '';
+  document.activeElement.blur();
+  $('teclado').style.display = 'grid';
+  tecla('');
+}
+function tecla(t) {
+  cifra = t === '⌫' ? cifra.slice(0, -1) : (cifra + t).replace(/^0+/, '').slice(0, 11);
+  $('visor').textContent = pesos(Number(cifra));
+  if (campo) campo.value = cifra ? Number(cifra).toLocaleString('es-CO') : '';
+}
+function listo() {
+  $('teclado').style.display = 'none';
+  if (!campo && Number(cifra)) anotar(pendiente, Number(cifra));
+}
+const numero = id => Number($(id).value.replace(/\D/g, ''));
+document.querySelectorAll('.num').forEach(i => i.onclick = () => abrirTeclado(i));
+
+function agregarPago() {
+  const nombre = $('factura').value.trim(), fecha = $('fecha').value;
+  if (!nombre || !fecha) return avisar('Falta el nombre o la fecha');
+  datos.pagos.push({ nombre, fecha, valor: numero('valorPago') });
+  guardar(); pintar();
+  $('factura').value = $('valorPago').value = $('fecha').value = '';
+}
+function avisoPago(fecha) {
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  const dias = Math.round((new Date(fecha + 'T00:00') - hoy) / 86400000);
+  const palabra = Math.abs(dias) === 1 ? ' día' : ' días';
+  let aviso = 'faltan ' + dias + palabra;
+  if (dias > 0 && dias <= 10) {
+    aviso = 'próximo a vencer en ' + dias + palabra;
+  }
+  if (dias === 0) aviso = 'vence hoy';
+  if (dias < 0) aviso = 'vencida hace ' + -dias + palabra;
+  return aviso;
+}
+function quitarPago(i) {
+  const [p] = datos.pagos.splice(i, 1);
+  guardar(); pintar();
+  avisar('Pago quitado', () => { datos.pagos.push(p); guardar(); pintar(); });
+}
+function borrarGasto(id) {
+  const g = datos.gastos.find(x => x.id === id);
+  datos.gastos = datos.gastos.filter(x => x !== g);
+  guardar(); pintar();
+  avisar('Gasto borrado', () => { datos.gastos.push(g); guardar(); pintar(); });
+}
+function cambiarCat(id, cat) {
+  const g = datos.gastos.find(x => x.id === id);
+  g.cat = cat;
+  datos.aprendido[limpio(g.texto)] = cat; // aprende de tu corrección
+  guardar(); pintar();
+}
+
+function dividir() {
+  const personas = numero('personas');
+  if (numero('cuenta') > 0 && personas > 0)
+    $('resultado').textContent = pesos((numero('cuenta') + numero('propina')) / personas) + ' cada uno';
+}
+
+function nuevaCat() { datos.cats.push({ n: 'Nueva ' + datos.cats.length, p: '' }); guardar(); pintar(); }
+function editarCat(i, clave, v) {
+  const c = datos.cats[i];
+  v = v.trim();
+  if (clave === 'n') {
+    if (!v || datos.cats.some(x => x.n === v)) return pintar();
+    datos.gastos.forEach(g => { if (g.cat === c.n) g.cat = v; });
+  }
+  c[clave] = v; guardar(); pintar();
+}
+function borrarCat(i) {
+  const [c] = datos.cats.splice(i, 1);
+  const movidos = datos.gastos.filter(g => g.cat === c.n);
+  movidos.forEach(g => g.cat = 'Otros');
+  guardar(); pintar();
+  avisar('Categoría borrada', () => { datos.cats.splice(i, 0, c); movidos.forEach(g => g.cat = c.n); guardar(); pintar(); });
+}
+
+const suma = lista => lista.reduce((t, g) => t + g.valor, 0);
+const delMes = d => datos.gastos.filter(g => { const f = new Date(g.fecha); return f.getMonth() === d.getMonth() && f.getFullYear() === d.getFullYear(); });
+
+function resumen() {
+  const hoy = new Date(), mes = delMes(hoy), total = suma(mes);
+  const anterior = suma(delMes(new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1)));
+  const diasMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0).getDate();
+  if (!total) return '<p>Registra gastos para ver tus patrones.</p>';
+  const finMes = hoy.getFullYear() + '-' + String(hoy.getMonth() + 1).padStart(2, '0') + '-' + diasMes;
+  const porPagar = suma(datos.pagos.filter(p => p.fecha <= finMes));
+  const semana = [0,0,0,0,0,0,0];
+  mes.forEach(g => semana[new Date(g.fecha).getDay()] += g.valor);
+  const dia = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'][semana.indexOf(Math.max(...semana))];
+  const hormiga = mes.filter(g => g.valor <= 10000);
+  const cats = datos.cats.map(c => [c.n, suma(mes.filter(g => g.cat === c.n))]).filter(c => c[1]).sort((a, b) => b[1] - a[1]);
+  return `<div class="card">Promedio por día<div class="total">${pesos(total / hoy.getDate())}</div>
+    A este ritmo cerrarás el mes en <b>${pesos(total / hoy.getDate() * diasMes)}</b>${hoy.getDate() < 7 ? ' (aún hay pocos días, es muy aproximado)' : ''}<br>
+    Facturas pendientes hasta fin de mes: <b>${pesos(porPagar)}</b></div>
+    <div class="card">El día que más gastas: <b>${dia}</b><br>
+    Gastos pequeños (hasta $10.000): <b>${hormiga.length}</b>, suman ${pesos(suma(hormiga))}
+    ${anterior ? '<br>Mes anterior completo: ' + pesos(anterior) : ''}</div>` +
+    cats.map(c => `<div class="card">${seguro(c[0])}: <b>${pesos(c[1])}</b> (${Math.round(c[1] / total * 100)}%)<div class="barra" style="width:${c[1] / total * 100}%"></div></div>`).join('');
+}
+
+function pintar() {
+  $('total').textContent = pesos(suma(delMes(new Date())));
+  $('listaGastos').innerHTML = [...datos.gastos].sort((a, b) => b.id - a.id).slice(0, 50).map(g => `<div class="card">
+    <div class="fila"><span>${seguro(g.texto)}<br><small>${new Date(g.fecha).toLocaleDateString('es-CO')}</small></span><b>${pesos(g.valor)}</b><button onclick="borrarGasto(${g.id})">✕</button></div>
+    <select onchange="cambiarCat(${g.id}, this.value)">${datos.cats.map(c => `<option ${c.n === g.cat ? 'selected' : ''}>${seguro(c.n)}</option>`).join('')}</select></div>`).join('');
+  $('listaPagos').innerHTML = datos.pagos.map((p, i) => `<div class="card fila"><span>${seguro(p.nombre)} ${p.valor ? pesos(p.valor) : ''}<br><small>${avisoPago(p.fecha)}</small></span><button onclick="quitarPago(${i})">Pagado</button></div>`).join('');
+  $('listaCats').innerHTML = datos.cats.map((c, i) => c.n === 'Otros' ? '' : `<div class="card">
+    <div class="fila"><input value="${seguro(c.n)}" onchange="editarCat(${i},'n',this.value)"><button onclick="borrarCat(${i})">✕</button></div>
+    <input value="${seguro(c.p)}" onchange="editarCat(${i},'p',this.value)" placeholder="palabras, separadas, por comas"></div>`).join('');
+  $('resumen').innerHTML = resumen();
+}
+
+const vistas = ['gastos','resumen','pagos','dividir','categorias'];
+$('menu').innerHTML = ['Gastos','Resumen','Pagos','Dividir','Categorías'].map((t, i) => `<button onclick="ver(${i})">${t}</button>`).join('');
+function ver(i) {
+  $('teclado').style.display = 'none';
+  vistas.forEach((v, j) => { $(v).classList.toggle('on-s', i === j); $('menu').children[j].classList.toggle('on', i === j); });
+}
+$('frase').onkeydown = e => { if (e.key === 'Enter') registrar(); };
+$('frase').onfocus = () => $('teclado').style.display = 'none';
+pintar(); ver(0);
+
+// Permite instalarla y abrirla sin internet
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
